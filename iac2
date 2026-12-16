@@ -1,18 +1,71 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-echo "Atualizando o servidor..."
+readonly SITE_URL="https://github.com/denilsonbonatti/linux-site-dio/archive/refs/heads/main.zip"
+readonly WEB_ROOT="/var/www/html"
+
+log() {
+  printf '[INFO] %s\n' "$*"
+}
+
+die() {
+  printf '[ERRO] %s\n' "$*" >&2
+  exit 1
+}
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    die "Execute como root: sudo $0"
+  fi
+}
+
+command -v apt-get >/dev/null 2>&1 || die "Este script requer apt-get (Ubuntu/Debian)."
+[[ -r /etc/os-release ]] || die "Não foi possível identificar a distribuição Linux."
+# shellcheck source=/etc/os-release
+source /etc/os-release
+case "${ID:-}" in
+  ubuntu|debian) ;;
+  *) die "Distribuição não suportada: ${ID:-desconhecida}. Use Ubuntu ou Debian." ;;
+esac
+
+require_root
+
+log "Atualizando índices e instalando dependências..."
+export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get upgrade -y
-apt-get install apache2 -y
-apt-get install unzip -y
+apt-get install -y apache2 ca-certificates curl unzip
 
+tmp_dir="$(mktemp -d)"
+cleanup() {
+  rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
 
-echo "Baixando e copiando os arquivos da aplicação..."
+archive="$tmp_dir/site.zip"
+extract_dir="$tmp_dir/extracted"
+mkdir -p "$extract_dir"
 
-cd /tmp
-wget https://github.com/denilsonbonatti/linux-site-dio/archive/refs/heads/main.zip
-unzip main.zip
-cd linux-site-dio-main
-cp -R * /var/www/html/
+log "Baixando o site de exemplo..."
+curl --fail --location --show-error --silent --retry 3 "$SITE_URL" --output "$archive"
 
+log "Validando e extraindo o arquivo ZIP..."
+unzip -tq "$archive"
+unzip -q "$archive" -d "$extract_dir"
 
+source_dir="$extract_dir/linux-site-dio-main"
+[[ -d "$source_dir" ]] || die "O diretório esperado não foi encontrado no arquivo baixado."
+
+log "Publicando os arquivos em $WEB_ROOT..."
+install -d -o root -g root -m 0755 "$WEB_ROOT"
+cp -a "$source_dir/." "$WEB_ROOT/"
+chown -R root:root "$WEB_ROOT"
+
+log "Habilitando e iniciando o Apache..."
+if ! command -v systemctl >/dev/null 2>&1; then
+  die "systemctl não está disponível; não foi possível gerenciar o serviço Apache."
+fi
+systemctl enable --now apache2
+systemctl is-active --quiet apache2 || die "O Apache não ficou ativo."
+
+log "Provisionamento concluído. Verifique o site em http://localhost"
