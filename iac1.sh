@@ -1,41 +1,81 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-echo "Criando diretórios..."
+readonly USERS_GROUP_ADM=(carlos maria joao)
+readonly USERS_GROUP_VEN=(debora sebastiana roberto)
+readonly USERS_GROUP_SEC=(josefina amanda rogerio)
 
-mkdir /publico
-mkdir /adm
-mkdir /ven
-mkdir /sec
+log() {
+  printf '[INFO] %s\n' "$*"
+}
 
-echo "Criando grupos de usuários..."
+die() {
+  printf '[ERRO] %s\n' "$*" >&2
+  exit 1
+}
 
-groupadd GRP_ADM
-groupadd GRP_VEN
-groupadd GRP_SEC
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    die "Execute como root: sudo $0"
+  fi
+}
 
-echo "Criando usuários..."
+ensure_group() {
+  local group="$1"
+  if ! getent group "$group" >/dev/null; then
+    groupadd "$group"
+    log "Grupo criado: $group"
+  else
+    log "Grupo já existe: $group"
+  fi
+}
 
-useradd carlos -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_ADM
-useradd maria -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_ADM
-useradd joao -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_ADM
+ensure_user() {
+  local username="$1"
+  local group="$2"
 
-useradd debora -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_VEN
-useradd sebastiana -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_VEN
-useradd roberto -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_VEN
+  if id "$username" >/dev/null 2>&1; then
+    usermod -aG "$group" "$username"
+    log "Usuário existente associado ao grupo $group: $username"
+  else
+    # Sem senha padrão embutida. Defina uma senha individual após a execução.
+    useradd --create-home --shell /bin/bash --groups "$group" "$username"
+    passwd --lock "$username" >/dev/null
+    log "Usuário criado e senha bloqueada até configuração individual: $username"
+  fi
+}
 
-useradd josefina -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_SEC
-useradd amanda -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_SEC
-useradd rogerio -m -s /bin/bash -p $(openssl passwd -crypt Senha123) -G GRP_SEC
+configure_directory() {
+  local path="$1"
+  local group="$2"
+  install -d -o root -g "$group" -m 2770 "$path"
+  log "Diretório configurado: $path (root:$group, 2770)"
+}
 
-echo "Especificando permissões dos diretórios...."
+require_root
 
-chown root:GRP_ADM /adm
-chown root:GRP_VEN /ven
-chown root:GRP_SEC /sec
+log "Criando diretórios..."
+install -d -o root -g root -m 1777 /publico
 
-chmod 770 /adm
-chmod 770 /ven
-chmod 770 /sec
-chmod 777 /publico
+log "Criando grupos..."
+ensure_group GRP_ADM
+ensure_group GRP_VEN
+ensure_group GRP_SEC
 
-echo "Fim....."
+log "Criando e associando usuários..."
+for username in "${USERS_GROUP_ADM[@]}"; do
+  ensure_user "$username" GRP_ADM
+done
+for username in "${USERS_GROUP_VEN[@]}"; do
+  ensure_user "$username" GRP_VEN
+done
+for username in "${USERS_GROUP_SEC[@]}"; do
+  ensure_user "$username" GRP_SEC
+done
+
+log "Configurando permissões dos diretórios..."
+configure_directory /adm GRP_ADM
+configure_directory /ven GRP_VEN
+configure_directory /sec GRP_SEC
+
+log "Provisionamento de usuários e diretórios concluído."
